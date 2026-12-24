@@ -86,7 +86,7 @@ set_property -dict {PACKAGE_PIN H18  IOSTANDARD LVCMOS33} [get_ports lcd_scl]   
 set_property -dict {PACKAGE_PIN D18  IOSTANDARD LVCMOS33} [get_ports lcd_sda]       ;## LCD_SDA
 set_property -dict {PACKAGE_PIN D19  IOSTANDARD LVCMOS33} [get_ports {lcd_ctl[0]}]  ;## LCD_DC
 set_property -dict {PACKAGE_PIN D20  IOSTANDARD LVCMOS33} [get_ports {lcd_ctl[1]}]  ;## LCD_RST
-set_property -dict {PACKAGE_PIN H17  IOSTANDARD LVCMOS33} [get_ports {lcd_ctl[2]}]  ;## LCD_BL
+set_property -dict {PACKAGE_PIN H17  IOSTANDARD LVCMOS33} [get_ports {lcd_bl}]  ;## LCD_BL (mux2: GPIO or tmr4 PWM)
 ## LCD ST7789 — all via gpio2 (bitbang SPI) new board
 # set_property -dict {PACKAGE_PIN H18  IOSTANDARD LVCMOS33} [get_ports {lcd_ctl[4]}]  ;## LCD_SCL
 # set_property -dict {PACKAGE_PIN D18  IOSTANDARD LVCMOS33} [get_ports {lcd_ctl[5]}]  ;## LCD_SDA

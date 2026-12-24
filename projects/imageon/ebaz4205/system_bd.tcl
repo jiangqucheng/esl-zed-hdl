@@ -63,11 +63,12 @@ ad_connect gpio_i_tie/dout sys_ps7/GPIO_I
 ###############################################################################
 ## Disconnect interrupt slots
 ## Slots: In0=dipsw, In1=btn, In3=lcd_spi, In4=tmr2, In5=tmr3,
-##        In6=ext_led, In7=pluart0, In8=xadc, In13=iic_ext, In14=iic_main
+##        In6=ext_led, In7=pluart0, In8=xadc, In10=lcd_cdma, In13=iic_ext, In14=iic_main
+##        (In11, In12 free)
 ##        DMA: In15=spdif, In12=i2s_tx, (board_led has no irq)
 ###############################################################################
 
-foreach intc_in {In0 In1 In3 In4 In5 In6 In7 In8 In9 In13 In14} {
+foreach intc_in {In0 In1 In3 In4 In5 In6 In7 In8 In9 In10 In13 In14} {
   disconnect_bd_net \
     [get_bd_nets -of_objects [get_bd_pins sys_concat_intc/$intc_in]] \
     [get_bd_pins sys_concat_intc/$intc_in]
@@ -106,9 +107,19 @@ ad_cpu_interconnect 0x41200000 led_gpio
 ad_connect sys_concat_intc/In6 led_gpio/ip2intc_irpt
 
 create_bd_port -dir O -from 7 -to 0 ext_led
-create_bd_port -dir O -from 2 -to 0 lcd_ctl
+create_bd_port -dir O -from 1 -to 0 lcd_ctl
+create_bd_port -dir O lcd_bl
 ## ext_led driven via ledconcat (mux routing), not directly from GPIO
-ad_connect lcd_ctl  led_gpio/gpio2_io_o
+## lcd_ctl[1:0]: DC=bit0, RST=bit1 only (BL moved to lcd_bl/mux2)
+## lcd_bl: driven by mux2 (input_0=GPIO BL, input_1=tmr4 PWM)
+## dcrstslice: extract gpio2_io_o[1:0] for lcd_ctl
+ad_ip_instance xlslice dcrstslice
+ad_ip_parameter dcrstslice CONFIG.DIN_WIDTH  3
+ad_ip_parameter dcrstslice CONFIG.DIN_FROM   1
+ad_ip_parameter dcrstslice CONFIG.DIN_TO     0
+ad_ip_parameter dcrstslice CONFIG.DOUT_WIDTH 2
+ad_connect led_gpio/gpio2_io_o dcrstslice/Din
+ad_connect lcd_ctl dcrstslice/Dout
 
 ###############################################################################
 ## DIP Switch GPIO — 8-bit input, physical SW pins on expansion board
@@ -146,8 +157,21 @@ ad_ip_instance axi_quad_spi lcd_spi
 ad_ip_parameter lcd_spi CONFIG.C_USE_STARTUP_INT 0
 ad_ip_parameter lcd_spi CONFIG.C_USE_STARTUP     0
 ad_ip_parameter lcd_spi CONFIG.Multiples16       1
+ad_ip_parameter lcd_spi CONFIG.C_NUM_SS_BITS     1
+ad_ip_parameter lcd_spi CONFIG.C_SCK_RATIO       2
 ad_cpu_interconnect 0x41230000 lcd_spi
 ad_connect sys_concat_intc/In3 lcd_spi/ip2intc_irpt
+
+## lcd_cdma — AXI CDMA for framebuffer → SPI TX FIFO DMA transfers
+## SA = DDR framebuffer, DA = lcd_spi DTR (0x41230068), fixed destination
+ad_ip_instance axi_cdma lcd_cdma
+ad_ip_parameter lcd_cdma CONFIG.C_INCLUDE_SG           0
+ad_ip_parameter lcd_cdma CONFIG.C_M_AXI_DATA_WIDTH     32
+ad_ip_parameter lcd_cdma CONFIG.C_M_AXI_MAX_BURST_LEN  16
+ad_cpu_interconnect 0x7E200000 lcd_cdma
+ad_connect sys_concat_intc/In10 lcd_cdma/cdma_introut
+ad_mem_hp0_interconnect sys_cpu_clk sys_ps7/S_AXI_HP0
+ad_mem_hp0_interconnect sys_cpu_clk lcd_cdma/M_AXI
 
 create_bd_port -dir O lcd_sda
 create_bd_port -dir O lcd_scl
@@ -184,6 +208,13 @@ ad_ip_parameter tmr3 CONFIG.enable_timer2  1
 ad_ip_parameter tmr3 CONFIG.TRIG1_ASSERT   Active_Low
 ad_cpu_interconnect 0x41290000 tmr3
 ad_connect sys_concat_intc/In5 tmr3/interrupt
+
+## mux2 — selects GPIO (input_0) or tmr0 PWM (input_1) for LCD BL pin
+## Shares tmr0/pwm0 with mux0 (LED PWM); klcd driver controls tmr0 directly
+ad_ip_instance axi_mux mux2
+ad_ip_parameter mux2 CONFIG.C_DATA_W  1
+ad_ip_parameter mux2 CONFIG.C_INPUT_W 2
+ad_cpu_interconnect 0x412C0000 mux2
 
 ###############################################################################
 ## AXI Mux × 2
@@ -262,6 +293,20 @@ ad_connect mux0/dout      ledconcat/In0
 ad_connect mux1/dout      ledconcat/In1
 ad_connect ledslice2/Dout ledconcat/In2
 ad_connect ledconcat/dout ext_led
+
+## blslice — extract BL bit (bit2) from led_gpio channel 2 (gpio2_io_o)
+## This feeds mux2/input_0 so GPIO on/off control is preserved when PWM is off
+ad_ip_instance xlslice blslice
+ad_ip_parameter blslice CONFIG.DIN_WIDTH  3
+ad_ip_parameter blslice CONFIG.DIN_FROM   2
+ad_ip_parameter blslice CONFIG.DIN_TO     2
+ad_ip_parameter blslice CONFIG.DOUT_WIDTH 1
+ad_connect led_gpio/gpio2_io_o blslice/Din
+
+## mux2 wiring: input_0=GPIO BL, input_1=tmr4 PWM, dout=lcd_bl port (H17)
+ad_connect blslice/Dout   mux2/input_0
+ad_connect tmr0/pwm0      mux2/input_1
+ad_connect mux2/dout      lcd_bl
 
 ###############################################################################
 ## I2C main (axi_iic_main)
