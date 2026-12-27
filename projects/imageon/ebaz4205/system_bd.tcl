@@ -6,7 +6,8 @@
 ##   0x41200000  led_gpio        (8-bit: E19/K17/H18/G20/J18/G19/H20/J19)
 ##   0x41210000  dipsw_gpio      (8-bit in, 8x SW on expansion board)
 ##   0x41220000  btn_gpio        (5-bit in, expansion buttons)
-##   0x41230000  lcd_spi         (SPI to LCD ST7789)
+##   0x41230000  lcd_tx          (SPI transmitter for LCD ST7789)
+##   0x7E200000  lcd_dmac        (framebuffer -> lcd_tx)
 ##   0x41240000  tmr0            (dual timer + PWM0)
 ##   0x41250000  tmr1            (dual timer + PWM1)
 ##   0x41260000  mux0            (1-bit 2-input mux)
@@ -62,8 +63,8 @@ ad_connect gpio_i_tie/dout sys_ps7/GPIO_I
 
 ###############################################################################
 ## Disconnect interrupt slots
-## Slots: In0=dipsw, In1=btn, In3=lcd_spi, In4=tmr2, In5=tmr3,
-##        In6=ext_led, In7=pluart0, In8=xadc, In10=lcd_cdma, In13=iic_ext, In14=iic_main
+## Slots: In0=dipsw, In1=btn, In3=lcd_tx, In4=tmr2, In5=tmr3,
+##        In6=ext_led, In7=pluart0, In8=xadc, In10=lcd_dmac, In13=iic_ext, In14=iic_main
 ##        (In11, In12 free)
 ##        DMA: In15=spdif, In12=i2s_tx, (board_led has no irq)
 ###############################################################################
@@ -110,16 +111,15 @@ create_bd_port -dir O -from 7 -to 0 ext_led
 create_bd_port -dir O -from 1 -to 0 lcd_ctl
 create_bd_port -dir O lcd_bl
 ## ext_led driven via ledconcat (mux routing), not directly from GPIO
-## lcd_ctl[1:0]: DC=bit0, RST=bit1 only (BL moved to lcd_bl/mux2)
-## lcd_bl: driven by mux2 (input_0=GPIO BL, input_1=tmr4 PWM)
-## dcrstslice: extract gpio2_io_o[1:0] for lcd_ctl
-ad_ip_instance xlslice dcrstslice
-ad_ip_parameter dcrstslice CONFIG.DIN_WIDTH  3
-ad_ip_parameter dcrstslice CONFIG.DIN_FROM   1
-ad_ip_parameter dcrstslice CONFIG.DIN_TO     0
-ad_ip_parameter dcrstslice CONFIG.DOUT_WIDTH 2
-ad_connect led_gpio/gpio2_io_o dcrstslice/Din
-ad_connect lcd_ctl dcrstslice/Dout
+## lcd_ctl[1:0]: DC=bit0 from lcd_tx, RST=bit1 from led_gpio channel 2 bit 1
+## lcd_bl: driven by mux2 (input_0=GPIO BL, input_1=tmr0 PWM)
+## led_gpio channel 2 bit 0 used to be DC and is now unconnected
+ad_ip_instance xlslice lcdrstslice
+ad_ip_parameter lcdrstslice CONFIG.DIN_WIDTH  3
+ad_ip_parameter lcdrstslice CONFIG.DIN_FROM   1
+ad_ip_parameter lcdrstslice CONFIG.DIN_TO     1
+ad_ip_parameter lcdrstslice CONFIG.DOUT_WIDTH 1
+ad_connect led_gpio/gpio2_io_o lcdrstslice/Din
 
 ###############################################################################
 ## DIP Switch GPIO — 8-bit input, physical SW pins on expansion board
@@ -150,35 +150,41 @@ create_bd_port -dir I -from 4 -to 0 board_btn
 ad_connect board_btn btn_gpio/gpio_io_i
 
 ###############################################################################
-## LCD SPI (ST7789)
+## LCD (ST7789): DMA reads rows from the framebuffer, lcd_tx shifts them out
+##
+## lcd_tx throttles the stream, so one descriptor covers a whole transfer and
+## the CPU gets a single interrupt when the last bit has left.
 ###############################################################################
 
-ad_ip_instance axi_quad_spi lcd_spi
-ad_ip_parameter lcd_spi CONFIG.C_USE_STARTUP_INT 0
-ad_ip_parameter lcd_spi CONFIG.C_USE_STARTUP     0
-ad_ip_parameter lcd_spi CONFIG.Multiples16       1
-ad_ip_parameter lcd_spi CONFIG.C_NUM_SS_BITS     1
-ad_ip_parameter lcd_spi CONFIG.C_SCK_RATIO       2
-ad_cpu_interconnect 0x41230000 lcd_spi
-ad_connect sys_concat_intc/In3 lcd_spi/ip2intc_irpt
+ad_ip_instance lcd_spi_tx lcd_tx
+ad_cpu_interconnect 0x41230000 lcd_tx
+ad_connect sys_concat_intc/In3 lcd_tx/irq
 
-## lcd_cdma — AXI CDMA for framebuffer → SPI TX FIFO DMA transfers
-## SA = DDR framebuffer, DA = lcd_spi DTR (0x41230068), fixed destination
-ad_ip_instance axi_cdma lcd_cdma
-ad_ip_parameter lcd_cdma CONFIG.C_INCLUDE_SG           0
-ad_ip_parameter lcd_cdma CONFIG.C_M_AXI_DATA_WIDTH     32
-ad_ip_parameter lcd_cdma CONFIG.C_M_AXI_MAX_BURST_LEN  16
-ad_cpu_interconnect 0x7E200000 lcd_cdma
-ad_connect sys_concat_intc/In10 lcd_cdma/cdma_introut
+ad_ip_instance axi_dmac lcd_dmac
+ad_ip_parameter lcd_dmac CONFIG.DMA_TYPE_SRC        0
+ad_ip_parameter lcd_dmac CONFIG.DMA_TYPE_DEST       1
+ad_ip_parameter lcd_dmac CONFIG.DMA_DATA_WIDTH_SRC  64
+ad_ip_parameter lcd_dmac CONFIG.DMA_DATA_WIDTH_DEST 32
+ad_ip_parameter lcd_dmac CONFIG.DMA_LENGTH_WIDTH    20
+ad_ip_parameter lcd_dmac CONFIG.DMA_2D_TRANSFER     0
+ad_ip_parameter lcd_dmac CONFIG.CYCLIC              0
+ad_cpu_interconnect 0x7E200000 lcd_dmac
+ad_connect sys_concat_intc/In10 lcd_dmac/irq
+ad_connect sys_cpu_clk lcd_dmac/m_axis_aclk
+ad_connect lcd_dmac/m_axis lcd_tx/s_axis
 ad_mem_hp0_interconnect sys_cpu_clk sys_ps7/S_AXI_HP0
-ad_mem_hp0_interconnect sys_cpu_clk lcd_cdma/M_AXI
+ad_mem_hp0_interconnect sys_cpu_clk lcd_dmac/m_src_axi
 
 create_bd_port -dir O lcd_sda
 create_bd_port -dir O lcd_scl
-ad_connect lcd_spi/io0_o      lcd_sda
-ad_connect lcd_spi/sck_o      lcd_scl
-ad_connect GND                lcd_spi/io1_i
-ad_connect sys_ps7/FCLK_CLK0  lcd_spi/ext_spi_clk
+ad_connect lcd_tx/sda lcd_sda
+ad_connect lcd_tx/scl lcd_scl
+
+ad_ip_instance xlconcat lcdctlconcat
+ad_ip_parameter lcdctlconcat CONFIG.NUM_PORTS 2
+ad_connect lcd_tx/dc        lcdctlconcat/In0
+ad_connect lcdrstslice/Dout lcdctlconcat/In1
+ad_connect lcdctlconcat/dout lcd_ctl
 
 ###############################################################################
 ## Timers
@@ -303,7 +309,7 @@ ad_ip_parameter blslice CONFIG.DIN_TO     2
 ad_ip_parameter blslice CONFIG.DOUT_WIDTH 1
 ad_connect led_gpio/gpio2_io_o blslice/Din
 
-## mux2 wiring: input_0=GPIO BL, input_1=tmr4 PWM, dout=lcd_bl port (H17)
+## mux2 wiring: input_0=GPIO BL, input_1=tmr0 PWM, dout=lcd_bl port (H17)
 ad_connect blslice/Dout   mux2/input_0
 ad_connect tmr0/pwm0      mux2/input_1
 ad_connect mux2/dout      lcd_bl
