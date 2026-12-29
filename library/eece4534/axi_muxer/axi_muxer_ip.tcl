@@ -37,22 +37,11 @@ set_property display_name {Data width} [ipx::get_user_parameter {C_DATA_W} [ipx:
 set_property display_name {Input count} [ipx::get_user_parameter {C_INPUT_W} [ipx::current_core]]
 
 
-set_property enablement_dependency {spirit:decode(id('MODELPARAM_VALUE.C_INPUT_W')) > 0} \
-  [ipx::get_ports input_0 -of_objects [ipx::current_core]]
-set_property enablement_dependency {spirit:decode(id('MODELPARAM_VALUE.C_INPUT_W')) > 1} \
-  [ipx::get_ports input_1 -of_objects [ipx::current_core]]
-set_property enablement_dependency {spirit:decode(id('MODELPARAM_VALUE.C_INPUT_W')) > 2} \
-  [ipx::get_ports input_2 -of_objects [ipx::current_core]]
-set_property enablement_dependency {spirit:decode(id('MODELPARAM_VALUE.C_INPUT_W')) > 3} \
-  [ipx::get_ports input_3 -of_objects [ipx::current_core]]
-set_property enablement_dependency {spirit:decode(id('MODELPARAM_VALUE.C_INPUT_W')) > 4} \
-  [ipx::get_ports input_4 -of_objects [ipx::current_core]]
-set_property enablement_dependency {spirit:decode(id('MODELPARAM_VALUE.C_INPUT_W')) > 5} \
-  [ipx::get_ports input_5 -of_objects [ipx::current_core]]
-set_property enablement_dependency {spirit:decode(id('MODELPARAM_VALUE.C_INPUT_W')) > 6} \
-  [ipx::get_ports input_6 -of_objects [ipx::current_core]]
-set_property enablement_dependency {spirit:decode(id('MODELPARAM_VALUE.C_INPUT_W')) > 7} \
-  [ipx::get_ports input_7 -of_objects [ipx::current_core]]
+for {set i 0} {$i < 16} {incr i} {
+  set_property enablement_dependency \
+    "spirit:decode(id('MODELPARAM_VALUE.C_INPUT_W')) > $i" \
+    [ipx::get_ports input_$i -of_objects [ipx::current_core]]
+}
 
 set_property driver_value 0 [ipx::get_ports -filter "direction==in" -of_objects [ipx::current_core]]
 

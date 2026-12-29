@@ -35,6 +35,14 @@ module axi_mux
     input [C_DATA_W-1:0] input_5,
     input [C_DATA_W-1:0] input_6,
     input [C_DATA_W-1:0] input_7,
+    input [C_DATA_W-1:0] input_8,
+    input [C_DATA_W-1:0] input_9,
+    input [C_DATA_W-1:0] input_10,
+    input [C_DATA_W-1:0] input_11,
+    input [C_DATA_W-1:0] input_12,
+    input [C_DATA_W-1:0] input_13,
+    input [C_DATA_W-1:0] input_14,
+    input [C_DATA_W-1:0] input_15,
     output [C_DATA_W-1:0] dout
     );
 
@@ -43,7 +51,10 @@ module axi_mux
    //multiplex please
    assign dout = (src_selector == 0) ? input_0 : (src_selector == 1) ? input_1 : (src_selector == 2) ? input_2 :
                  (src_selector == 3) ? input_3 : (src_selector == 4) ? input_4 : (src_selector == 5) ? input_5 :
-                 (src_selector == 6) ? input_6 : (src_selector == 7) ? input_7 : 'b0;
+                 (src_selector == 6) ? input_6 : (src_selector == 7) ? input_7 : (src_selector == 8) ? input_8 :
+                 (src_selector == 9) ? input_9 : (src_selector == 10) ? input_10 : (src_selector == 11) ? input_11 :
+                 (src_selector == 12) ? input_12 : (src_selector == 13) ? input_13 : (src_selector == 14) ? input_14 :
+                 (src_selector == 15) ? input_15 : 'b0;
 
    mux_axislave slv0
      (
