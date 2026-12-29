@@ -10,11 +10,12 @@
 ##   0x7E200000  lcd_dmac        (framebuffer -> lcd_tx)
 ##   0x41240000  tmr0            (dual timer + PWM0)
 ##   0x41250000  tmr1            (dual timer + PWM1)
-##   0x41260000  mux0            (1-bit 2-input mux)
-##   0x41270000  mux1            (1-bit 2-input mux)
-##   0x41280000  tmr2            (capture timer — J5_SPEED V15)
-##   0x41290000  tmr3            (capture timer — J3_SPEED V13)
+##   0x41260000  mux0            (what tmr0's PWM drives: LED0 or LCD backlight)
+##   0x41270000  mux1            (LED1: GPIO or tmr1 PWM)
+##   0x41280000  tmr2            (capture timer — source selected by mux2)
+##   0x41290000  tmr3            (capture timer — source selected by mux2)
 ##   0x412A0000  pluart0         (UART Lite → CH340, 115200 baud)
+##   0x412C0000  mux2            (what tmr2/tmr3 measure: LED0, LED1, J3, J5)
 ##   0x41600000  axi_iic_main    (I2C master, SCL=P18 SDA=M17)
 ##   0x41640000  axi_iic_ext     (spare I2C, physical pins)
 ##   0x41650000  xadc0           (on-chip temperature/voltage)
@@ -112,7 +113,7 @@ create_bd_port -dir O -from 1 -to 0 lcd_ctl
 create_bd_port -dir O lcd_bl
 ## ext_led driven via ledconcat (mux routing), not directly from GPIO
 ## lcd_ctl[1:0]: DC=bit0 from lcd_tx, RST=bit1 from led_gpio channel 2 bit 1
-## lcd_bl: driven by mux2 (input_0=GPIO BL, input_1=tmr0 PWM)
+## lcd_bl: driven by mux0 bit 1 (GPIO BL or tmr0 PWM)
 ## led_gpio channel 2 bit 0 used to be DC and is now unconnected
 ad_ip_instance xlslice lcdrstslice
 ad_ip_parameter lcdrstslice CONFIG.DIN_WIDTH  3
@@ -206,8 +207,6 @@ ad_connect sys_concat_intc/In4 tmr2/interrupt
 
 create_bd_port -dir I tmr_capture
 create_bd_port -dir I tmr_capture2
-ad_connect tmr_capture  tmr2/capturetrig0
-ad_connect tmr_capture  tmr2/capturetrig1
 
 ad_ip_instance axi_timer tmr3
 ad_ip_parameter tmr3 CONFIG.enable_timer2  1
@@ -215,31 +214,44 @@ ad_ip_parameter tmr3 CONFIG.TRIG1_ASSERT   Active_Low
 ad_cpu_interconnect 0x41290000 tmr3
 ad_connect sys_concat_intc/In5 tmr3/interrupt
 
-## mux2 — selects GPIO (input_0) or tmr0 PWM (input_1) for LCD BL pin
-## Shares tmr0/pwm0 with mux0 (LED PWM); klcd driver controls tmr0 directly
-ad_ip_instance axi_mux mux2
-ad_ip_parameter mux2 CONFIG.C_DATA_W  1
-ad_ip_parameter mux2 CONFIG.C_INPUT_W 2
-ad_cpu_interconnect 0x412C0000 mux2
-
 ###############################################################################
-## AXI Mux × 2
+## AXI Mux × 3
 ###############################################################################
 
+## mux0 — what tmr0's PWM drives. Output bit 0 = LED0, bit 1 = LCD backlight.
+##   0 = neither (both GPIO)   1 = LED0   2 = LCD backlight
+## 0 and 1 act on LED0 as on the Zedboard; klcd selects 2 to dim the backlight.
 ad_ip_instance axi_mux mux0
-ad_ip_parameter mux0 CONFIG.C_DATA_W  1
-ad_ip_parameter mux0 CONFIG.C_INPUT_W 2
+ad_ip_parameter mux0 CONFIG.C_DATA_W  2
+ad_ip_parameter mux0 CONFIG.C_INPUT_W 3
 ad_cpu_interconnect 0x41260000 mux0
-ad_connect tmr0/pwm0         mux0/input_1
-## tmr3 driven by tmr_capture2 (J3_SPEED) exclusively
-ad_connect tmr_capture2 tmr3/capturetrig1
-ad_connect tmr_capture2      tmr3/capturetrig0
 
 ad_ip_instance axi_mux mux1
 ad_ip_parameter mux1 CONFIG.C_DATA_W  1
 ad_ip_parameter mux1 CONFIG.C_INPUT_W 2
 ad_cpu_interconnect 0x41270000 mux1
 ad_connect tmr1/pwm0 mux1/input_1
+
+## mux2 — what the capture timers measure. Output bit 0 feeds tmr2 (pulsecap0),
+## bit 1 feeds tmr3 (pulsecap1). Bit 0 of the select value swaps the two.
+##   select    0/1         2/3       4/5       6/7       8/9       10/11
+##   signals   LED0,LED1   LED0,J3   LED0,J5   LED1,J3   LED1,J5   J3,J5
+## Even: first signal on pulsecap0, second on pulsecap1. Odd: the reverse.
+## J3 is J3_SPEED (V13), J5 is J5_SPEED (V15). Inputs are wired further down.
+ad_ip_instance axi_mux mux2
+ad_ip_parameter mux2 CONFIG.C_DATA_W  2
+ad_ip_parameter mux2 CONFIG.C_INPUT_W 12
+ad_cpu_interconnect 0x412C0000 mux2
+
+foreach {bit tmr} {0 tmr2 1 tmr3} {
+  ad_ip_instance xlslice capslice$bit
+  ad_ip_parameter capslice$bit CONFIG.DIN_WIDTH 2
+  ad_ip_parameter capslice$bit CONFIG.DIN_FROM  $bit
+  ad_ip_parameter capslice$bit CONFIG.DIN_TO    $bit
+  ad_connect mux2/dout          capslice$bit/Din
+  ad_connect capslice$bit/Dout  $tmr/capturetrig0
+  ad_connect capslice$bit/Dout  $tmr/capturetrig1
+}
 
 ###############################################################################
 ## UART Lite → CH340
@@ -290,18 +302,42 @@ ad_ip_parameter ledslice2 CONFIG.DOUT_WIDTH 6
 ad_connect led_gpio/gpio_io_o ledslice0/Din
 ad_connect led_gpio/gpio_io_o ledslice1/Din
 ad_connect led_gpio/gpio_io_o ledslice2/Din
-ad_connect ledslice0/Dout mux0/input_0
 ad_connect ledslice1/Dout mux1/input_0
+
+## mux0 output: bit 0 = LED0, bit 1 = LCD backlight
+foreach bit {0 1} {
+  ad_ip_instance xlslice mux0slice$bit
+  ad_ip_parameter mux0slice$bit CONFIG.DIN_WIDTH 2
+  ad_ip_parameter mux0slice$bit CONFIG.DIN_FROM  $bit
+  ad_ip_parameter mux0slice$bit CONFIG.DIN_TO    $bit
+  ad_connect mux0/dout mux0slice$bit/Din
+}
 
 ad_ip_instance xlconcat ledconcat
 ad_ip_parameter ledconcat CONFIG.NUM_PORTS 3
-ad_connect mux0/dout      ledconcat/In0
+ad_connect mux0slice0/Dout ledconcat/In0
 ad_connect mux1/dout      ledconcat/In1
 ad_connect ledslice2/Dout ledconcat/In2
 ad_connect ledconcat/dout ext_led
 
+## mux2 inputs, see the table at mux2. The LED signals are taken after their
+## mux, so they are what leaves the FPGA.
+set led0 mux0slice0/Dout
+set led1 mux1/dout
+set j3   tmr_capture2
+set j5   tmr_capture
+set sel  0
+foreach {a b} [list $led0 $led1  $led0 $j3  $led0 $j5  $led1 $j3  $led1 $j5  $j3 $j5] {
+  foreach {first second} [list $a $b  $b $a] {
+    ad_ip_instance xlconcat mux2in$sel
+    ad_connect $first           mux2in$sel/In0
+    ad_connect $second          mux2in$sel/In1
+    ad_connect mux2in$sel/dout  mux2/input_$sel
+    incr sel
+  }
+}
+
 ## blslice — extract BL bit (bit2) from led_gpio channel 2 (gpio2_io_o)
-## This feeds mux2/input_0 so GPIO on/off control is preserved when PWM is off
 ad_ip_instance xlslice blslice
 ad_ip_parameter blslice CONFIG.DIN_WIDTH  3
 ad_ip_parameter blslice CONFIG.DIN_FROM   2
@@ -309,10 +345,18 @@ ad_ip_parameter blslice CONFIG.DIN_TO     2
 ad_ip_parameter blslice CONFIG.DOUT_WIDTH 1
 ad_connect led_gpio/gpio2_io_o blslice/Din
 
-## mux2 wiring: input_0=GPIO BL, input_1=tmr0 PWM, dout=lcd_bl port (H17)
-ad_connect blslice/Dout   mux2/input_0
-ad_connect tmr0/pwm0      mux2/input_1
-ad_connect mux2/dout      lcd_bl
+## mux0 inputs, {backlight, LED0}: PWM replaces the GPIO bit of the selected one
+foreach {sel led bl} {
+  0 ledslice0/Dout blslice/Dout
+  1 tmr0/pwm0      blslice/Dout
+  2 ledslice0/Dout tmr0/pwm0
+} {
+  ad_ip_instance xlconcat mux0in$sel
+  ad_connect $led             mux0in$sel/In0
+  ad_connect $bl              mux0in$sel/In1
+  ad_connect mux0in$sel/dout  mux0/input_$sel
+}
+ad_connect mux0slice1/Dout lcd_bl
 
 ###############################################################################
 ## I2C main (axi_iic_main)
