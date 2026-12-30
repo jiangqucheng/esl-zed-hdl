@@ -1,4 +1,5 @@
-// lcd_spi_tx - write-only SPI transmitter for the ST7789 panel
+// lcd_spi_tx - everything the ST7789 panel needs: write-only SPI, reset and
+// backlight
 //
 // Pixels arrive on an AXI4-Stream port (from a DMA) and commands through
 // AXI4-Lite. Both leave on the same serial line, commands first, and every
@@ -20,14 +21,22 @@
 //   0x14 IRQ      RW  [0] done (write 1 to clear), [8] enable
 //   0x18 LEFT     RO  pixel bytes still to send
 //   0x1C CTRL     WO  [0] abort: drop the FIFO and the pixel count
+//   0x20 PANEL    RW  [0] level of the panel's reset pin, 0 = in reset
+//   0x24 BL       RW  [7:0] backlight: 0 = off, 255 = on, between = PWM duty
+//   0x28 VERSION  RO  2. Reads 0 without PANEL and BL (first version)
 //
 // CMD writes while the FIFO is full are dropped; it holds 64 entries.
+//
+// After configuration the panel is held in reset with the backlight off, and
+// an abort does not touch either. The PWM period is 255 * BL_PRESCALE clocks,
+// 1 kHz at 50 MHz.
 
 `timescale 1ns/1ps
 `default_nettype none
 
 module lcd_spi_tx #(
-    parameter FIFO_AW = 6
+    parameter FIFO_AW     = 6,
+    parameter BL_PRESCALE = 196
 ) (
     input  wire        aclk,
     input  wire        aresetn,
@@ -58,6 +67,8 @@ module lcd_spi_tx #(
     output reg         scl,
     output reg         sda,
     output reg         dc,
+    output reg         lcd_rst_n,
+    output reg         lcd_bl,
     output wire        irq
 );
     // ---- registers -----------------------------------------------------
@@ -165,6 +176,23 @@ module lcd_spi_tx #(
     end
     assign irq = irq_done && irq_en;
 
+    // ---- panel reset and backlight --------------------------------------
+    reg [7:0] bl_level, bl_cnt;              // bl_cnt runs 0..254
+    reg [$clog2(BL_PRESCALE)-1:0] bl_div;
+    wire bl_tick = (bl_div == BL_PRESCALE - 1);
+    always @(posedge aclk) begin
+        if (!aresetn) begin
+            lcd_rst_n <= 1'b0; lcd_bl <= 1'b0;
+            bl_level <= 0; bl_cnt <= 0; bl_div <= 0;
+        end else begin
+            bl_div <= bl_tick ? 0 : bl_div + 1'b1;
+            if (bl_tick) bl_cnt <= (bl_cnt == 8'd254) ? 8'd0 : bl_cnt + 1'b1;
+            lcd_bl <= (bl_cnt < bl_level);
+            if (wr && wa == 4'd8) lcd_rst_n <= s_axi_wdata[0];
+            if (wr && wa == 4'd9) bl_level  <= s_axi_wdata[7:0];
+        end
+    end
+
     // ---- AXI4-Lite responses -------------------------------------------
     always @(posedge aclk) begin
         if (!aresetn) begin
@@ -181,6 +209,9 @@ module lcd_spi_tx #(
                                           5'd0, f_empty, f_full, busy};
                     4'd5: s_axi_rdata <= {23'd0, irq_en, 7'd0, irq_done};
                     4'd6: s_axi_rdata <= {12'd0, left};
+                    4'd8: s_axi_rdata <= {31'd0, lcd_rst_n};
+                    4'd9: s_axi_rdata <= {24'd0, bl_level};
+                    4'd10: s_axi_rdata <= 32'd2;
                     default: s_axi_rdata <= 32'd0;
                 endcase
             end else if (s_axi_rready) s_axi_rvalid <= 1'b0;

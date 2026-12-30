@@ -7,11 +7,11 @@ module tb;
   reg clk=0, rstn=0; always #10 clk=~clk;           // 50 MHz
   reg [5:0] awa=0, ara=0; reg awv=0,wv=0,arv=0; reg [31:0] wd=0;
   wire awr,wr_,bv,arr,rv; wire [31:0] rdt;
-  reg [31:0] td=0; reg tv=0; wire tr; wire scl,sda,dc,irq;
+  reg [31:0] td=0; reg tv=0; wire tr; wire scl,sda,dc,irq,rst_n,bl;
   lcd_spi_tx dut(.aclk(clk),.aresetn(rstn),.s_axi_awaddr(awa),.s_axi_awvalid(awv),.s_axi_awready(awr),
    .s_axi_wdata(wd),.s_axi_wstrb(4'hf),.s_axi_wvalid(wv),.s_axi_wready(wr_),.s_axi_bresp(),.s_axi_bvalid(bv),.s_axi_bready(1'b1),
    .s_axi_araddr(ara),.s_axi_arvalid(arv),.s_axi_arready(arr),.s_axi_rdata(rdt),.s_axi_rresp(),.s_axi_rvalid(rv),.s_axi_rready(1'b1),
-   .s_axis_tdata(td),.s_axis_tvalid(tv),.s_axis_tready(tr),.s_axis_tlast(1'b0),.scl(scl),.sda(sda),.dc(dc),.irq(irq));
+   .s_axis_tdata(td),.s_axis_tvalid(tv),.s_axis_tready(tr),.s_axis_tlast(1'b0),.scl(scl),.sda(sda),.dc(dc),.lcd_rst_n(rst_n),.lcd_bl(bl),.irq(irq));
   // expected and received byte queues, {dc, byte}
   reg [8:0] exp [0:400000]; integer ne=0, nr=0, err=0, total=0;
   reg [7:0] s; integer b=0; reg dc0; realtime tf=0, tr0=0, tsda=0, tdc=0, minlo=1e9, minhi=1e9, minsu=1e9;
@@ -50,10 +50,30 @@ module tb;
     if(nr!=ne) begin err=err+1; $display("count got %0d want %0d",nr,ne); end
     w(6'h14,32'h101); repeat(3) @(posedge clk); if(irq) begin err=err+1; $display("irq stuck"); end
   end endtask
+  // Backlight: count high clocks over exactly one PWM period, 255 * 196 clocks
+  integer hc, tog; reg blp;
+  task duty(input [7:0] lv); begin
+    w(6'h24,{24'd0,lv}); repeat(4) @(posedge clk);
+    hc=0; tog=0; blp=bl;
+    repeat(255*196) begin @(negedge clk); if(bl) hc=hc+1; if(bl!==blp) tog=tog+1; blp=bl; end
+    if (hc!=lv*196 || tog>2 || ((lv==0||lv==255) && tog!=0)) begin err=err+1; $display("BL %0d: high %0d want %0d, %0d edges",lv,hc,lv*196,tog); end
+    r(6'h24,q); if(q!=lv) begin err=err+1; $display("BL reads %h",q); end
+  end endtask
+  // Panel pins must stay put unless they are written
+  reg watch=0; integer moved=0;
+  always @(rst_n or bl) if (watch) moved=moved+1;
   realtime t0; integer lo,hi;
   initial begin
     repeat(5) @(posedge clk); #1 rstn=1;
     r(0,q); if(q!=32'h4C534354) begin err=err+1; $display("id %h",q); end
+    r(6'h28,q); if(q!=2) begin err=err+1; $display("version %h",q); end
+    // in reset and dark until told otherwise
+    if (rst_n!==1'b0 || bl!==1'b0) begin err=err+1; $display("panel pins after reset: %b %b",rst_n,bl); end
+    w(6'h20,1); r(6'h20,q); if(q!=1 || rst_n!==1'b1 || bl!==1'b0) begin err=err+1; $display("PANEL %h pin %b bl %b",q,rst_n,bl); end
+    duty(0); duty(1); duty(2); duty(128); duty(254); duty(255);
+    if (rst_n!==1'b1) begin err=err+1; $display("BL write moved reset"); end
+    $display("panel pins: errors %0d",err);
+    watch=1;                                 // full on, held through all below
     for(lo=0;lo<3;lo=lo+1) for(hi=0;hi<2;hi=hi+1) begin
       w(6'h04,{16'd0,hi[7:0],lo[7:0]}); minlo=1e9;minhi=1e9;minsu=1e9;tr0=0;
       frame(480,0); frame(481,1); frame(2,0); frame(4800,1); frame(3,1);
@@ -68,6 +88,9 @@ module tb;
     r(6'h10,q); if(q[0]) begin err=err+1; $display("busy after abort"); end
     ne=0; nr=0; err=0+(b!=0); w(6'h14,32'h001);
     frame(960,1); $display("after abort: errors %0d",err);
+    if (moved!=0) begin err=err+1; $display("panel pins moved %0d times during transfers",moved); end
+    watch=0; w(6'h24,0); w(6'h20,0); repeat(3) @(posedge clk);
+    if (rst_n!==1'b0 || bl!==1'b0) begin err=err+1; $display("panel pins not off: %b %b",rst_n,bl); end
     if(err==0) $display("ALL OK"); else $display("FAILED"); $finish;
   end
 endmodule
