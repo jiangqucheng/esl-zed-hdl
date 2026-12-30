@@ -6,11 +6,11 @@
 ##   0x41200000  led_gpio        (8-bit: E19/K17/H18/G20/J18/G19/H20/J19)
 ##   0x41210000  dipsw_gpio      (8-bit in, 8x SW on expansion board)
 ##   0x41220000  btn_gpio        (5-bit in, expansion buttons)
-##   0x41230000  lcd_tx          (SPI transmitter for LCD ST7789)
+##   0x41230000  lcd_tx          (ST7789: SPI, reset, backlight)
 ##   0x7E200000  lcd_dmac        (framebuffer -> lcd_tx)
 ##   0x41240000  tmr0            (dual timer + PWM0)
 ##   0x41250000  tmr1            (dual timer + PWM1)
-##   0x41260000  mux0            (what tmr0's PWM drives: LED0 or LCD backlight)
+##   0x41260000  mux0            (LED0: GPIO or tmr0 PWM)
 ##   0x41270000  mux1            (LED1: GPIO or tmr1 PWM)
 ##   0x41280000  tmr2            (capture timer — source selected by mux2)
 ##   0x41290000  tmr3            (capture timer — source selected by mux2)
@@ -102,25 +102,11 @@ ad_ip_instance axi_gpio led_gpio
 ad_ip_parameter led_gpio CONFIG.C_ALL_OUTPUTS   1
 ad_ip_parameter led_gpio CONFIG.C_INTERRUPT_PRESENT 1
 ad_ip_parameter led_gpio CONFIG.C_GPIO_WIDTH    8
-ad_ip_parameter led_gpio CONFIG.C_IS_DUAL       1
-ad_ip_parameter led_gpio CONFIG.C_ALL_OUTPUTS_2 1
-ad_ip_parameter led_gpio CONFIG.C_GPIO2_WIDTH   3
 ad_cpu_interconnect 0x41200000 led_gpio
 ad_connect sys_concat_intc/In6 led_gpio/ip2intc_irpt
 
 create_bd_port -dir O -from 7 -to 0 ext_led
-create_bd_port -dir O -from 1 -to 0 lcd_ctl
-create_bd_port -dir O lcd_bl
 ## ext_led driven via ledconcat (mux routing), not directly from GPIO
-## lcd_ctl[1:0]: DC=bit0 from lcd_tx, RST=bit1 from led_gpio channel 2 bit 1
-## lcd_bl: driven by mux0 bit 1 (GPIO BL or tmr0 PWM)
-## led_gpio channel 2 bit 0 used to be DC and is now unconnected
-ad_ip_instance xlslice lcdrstslice
-ad_ip_parameter lcdrstslice CONFIG.DIN_WIDTH  3
-ad_ip_parameter lcdrstslice CONFIG.DIN_FROM   1
-ad_ip_parameter lcdrstslice CONFIG.DIN_TO     1
-ad_ip_parameter lcdrstslice CONFIG.DOUT_WIDTH 1
-ad_connect led_gpio/gpio2_io_o lcdrstslice/Din
 
 ###############################################################################
 ## DIP Switch GPIO — 8-bit input, physical SW pins on expansion board
@@ -155,6 +141,9 @@ ad_connect board_btn btn_gpio/gpio_io_i
 ##
 ## lcd_tx throttles the stream, so one descriptor covers a whole transfer and
 ## the CPU gets a single interrupt when the last bit has left.
+##
+## lcd_tx drives every panel signal, reset and backlight (with its own PWM)
+## included. Nothing here is shared with the LEDs, their GPIO or the timers.
 ###############################################################################
 
 ad_ip_instance lcd_spi_tx lcd_tx
@@ -178,14 +167,14 @@ ad_mem_hp0_interconnect sys_cpu_clk lcd_dmac/m_src_axi
 
 create_bd_port -dir O lcd_sda
 create_bd_port -dir O lcd_scl
-ad_connect lcd_tx/sda lcd_sda
-ad_connect lcd_tx/scl lcd_scl
-
-ad_ip_instance xlconcat lcdctlconcat
-ad_ip_parameter lcdctlconcat CONFIG.NUM_PORTS 2
-ad_connect lcd_tx/dc        lcdctlconcat/In0
-ad_connect lcdrstslice/Dout lcdctlconcat/In1
-ad_connect lcdctlconcat/dout lcd_ctl
+create_bd_port -dir O lcd_dc
+create_bd_port -dir O lcd_rst
+create_bd_port -dir O lcd_bl
+ad_connect lcd_tx/sda       lcd_sda
+ad_connect lcd_tx/scl       lcd_scl
+ad_connect lcd_tx/dc        lcd_dc
+ad_connect lcd_tx/lcd_rst_n lcd_rst
+ad_connect lcd_tx/lcd_bl    lcd_bl
 
 ###############################################################################
 ## Timers
@@ -218,13 +207,13 @@ ad_connect sys_concat_intc/In5 tmr3/interrupt
 ## AXI Mux × 3
 ###############################################################################
 
-## mux0 — what tmr0's PWM drives. Output bit 0 = LED0, bit 1 = LCD backlight.
-##   0 = neither (both GPIO)   1 = LED0   2 = LCD backlight
-## 0 and 1 act on LED0 as on the Zedboard; klcd selects 2 to dim the backlight.
+## mux0 — LED0: 0 = GPIO, 1 = tmr0 PWM. mux1 — LED1: 0 = GPIO, 1 = tmr1 PWM.
+## Same as on the Zedboard.
 ad_ip_instance axi_mux mux0
-ad_ip_parameter mux0 CONFIG.C_DATA_W  2
-ad_ip_parameter mux0 CONFIG.C_INPUT_W 3
+ad_ip_parameter mux0 CONFIG.C_DATA_W  1
+ad_ip_parameter mux0 CONFIG.C_INPUT_W 2
 ad_cpu_interconnect 0x41260000 mux0
+ad_connect tmr0/pwm0 mux0/input_1
 
 ad_ip_instance axi_mux mux1
 ad_ip_parameter mux1 CONFIG.C_DATA_W  1
@@ -302,27 +291,19 @@ ad_ip_parameter ledslice2 CONFIG.DOUT_WIDTH 6
 ad_connect led_gpio/gpio_io_o ledslice0/Din
 ad_connect led_gpio/gpio_io_o ledslice1/Din
 ad_connect led_gpio/gpio_io_o ledslice2/Din
+ad_connect ledslice0/Dout mux0/input_0
 ad_connect ledslice1/Dout mux1/input_0
-
-## mux0 output: bit 0 = LED0, bit 1 = LCD backlight
-foreach bit {0 1} {
-  ad_ip_instance xlslice mux0slice$bit
-  ad_ip_parameter mux0slice$bit CONFIG.DIN_WIDTH 2
-  ad_ip_parameter mux0slice$bit CONFIG.DIN_FROM  $bit
-  ad_ip_parameter mux0slice$bit CONFIG.DIN_TO    $bit
-  ad_connect mux0/dout mux0slice$bit/Din
-}
 
 ad_ip_instance xlconcat ledconcat
 ad_ip_parameter ledconcat CONFIG.NUM_PORTS 3
-ad_connect mux0slice0/Dout ledconcat/In0
+ad_connect mux0/dout      ledconcat/In0
 ad_connect mux1/dout      ledconcat/In1
 ad_connect ledslice2/Dout ledconcat/In2
 ad_connect ledconcat/dout ext_led
 
 ## mux2 inputs, see the table at mux2. The LED signals are taken after their
 ## mux, so they are what leaves the FPGA.
-set led0 mux0slice0/Dout
+set led0 mux0/dout
 set led1 mux1/dout
 set j3   tmr_capture2
 set j5   tmr_capture
@@ -336,27 +317,6 @@ foreach {a b} [list $led0 $led1  $led0 $j3  $led0 $j5  $led1 $j3  $led1 $j5  $j3
     incr sel
   }
 }
-
-## blslice — extract BL bit (bit2) from led_gpio channel 2 (gpio2_io_o)
-ad_ip_instance xlslice blslice
-ad_ip_parameter blslice CONFIG.DIN_WIDTH  3
-ad_ip_parameter blslice CONFIG.DIN_FROM   2
-ad_ip_parameter blslice CONFIG.DIN_TO     2
-ad_ip_parameter blslice CONFIG.DOUT_WIDTH 1
-ad_connect led_gpio/gpio2_io_o blslice/Din
-
-## mux0 inputs, {backlight, LED0}: PWM replaces the GPIO bit of the selected one
-foreach {sel led bl} {
-  0 ledslice0/Dout blslice/Dout
-  1 tmr0/pwm0      blslice/Dout
-  2 ledslice0/Dout tmr0/pwm0
-} {
-  ad_ip_instance xlconcat mux0in$sel
-  ad_connect $led             mux0in$sel/In0
-  ad_connect $bl              mux0in$sel/In1
-  ad_connect mux0in$sel/dout  mux0/input_$sel
-}
-ad_connect mux0slice1/Dout lcd_bl
 
 ###############################################################################
 ## I2C main (axi_iic_main)
